@@ -1,0 +1,23 @@
+[project]
+name = "gateway-conformance"
+version = "0.1.0"
+description = "LangChain ChatModelIntegrationTests run against the AssemblyAI LLM Gateway's OpenAI-compatible endpoint."
+readme = "README.md"
+requires-python = ">=3.11"
+# Standalone deps for the gateway conformance harness — NOT assemblyai-cli dependencies.
+# Do not add these to the CLI's pyproject/uv.lock.
+dependencies = [
+    "langchain-tests>=1.1",
+    "langchain-openai>=1.3",
+    "pytest>=8",
+]
+
+[tool.pytest.ini_options]
+# LangChain's standard async tests are unmarked coroutines; "auto" lets pytest-asyncio
+# run them instead of reporting "async def functions are not natively supported".
+asyncio_mode = "auto"
+# -vv: don't truncate long assertion/error reprs (full 400/500 bodies, not "...").
+# -rA: per-test summary for every outcome. --tb=long: full tracebacks, every frame.
+# --showlocals: dump local vars at each failing frame.
+# --maxfail=0: never stop early; report every failure in one run.
+addopts = "-vv -rA --tb=long --showlocals --maxfail=0"

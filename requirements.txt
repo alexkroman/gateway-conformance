@@ -1,0 +1,5 @@
+# Standalone deps for the gateway conformance harness — install in their own venv.
+# These are NOT assemblyai-cli dependencies; do not add them to the CLI's pyproject/uv.lock.
+langchain-tests
+langchain-openai
+pytest
