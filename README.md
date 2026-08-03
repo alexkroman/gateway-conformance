@@ -21,11 +21,47 @@ the venv for you):
 
 ```sh
 export ASSEMBLYAI_API_KEY=sk-...                      # required
-export GATEWAY_MODELS="claude-sonnet-4-6,gpt-4o"      # comma-separated; suite runs once per model
+export GATEWAY_MODELS="claude-sonnet-4-6,gpt-4o"      # OPTIONAL; defaults to every model
+                                                      # the gateway's /models advertises
 export GATEWAY_BASE_URL="https://llm-gateway.assemblyai.com/v1"   # optional (this is the default)
 
 uv run pytest
 ```
+
+With `GATEWAY_MODELS` unset, the harness discovers the model list from `GET /v1/models`, so
+"every model the gateway sells" is the default question — a newly added model is covered
+without a code change.
+
+### All models, in parallel, with a report
+
+`pytest` in one process runs models sequentially, and the suite is ~50 network-bound tests
+per model. `run_all.py` forks one pytest per model instead (needed anyway — the report wants
+per-model JUnit XML):
+
+```sh
+python run_all.py                 # every advertised model, 6 at a time, then build the report
+python run_all.py --jobs 4        # throttle if the gateway rate-limits
+python run_all.py --deploy        # ...and publish the report to Vercel
+python run_all.py gpt-5.2 qwen3-32B   # just these
+```
+
+## Publishing the report
+
+`build_report.py` writes **`report/site/index.html`**. A directory with an `index.html` at
+its root is a complete static Vercel deployment as-is — no framework, no build step, no
+`vercel.json`:
+
+```sh
+vercel login                              # once
+vercel deploy --prod --yes report/site    # or: python run_all.py --deploy
+```
+
+> **Deploy `report/site`, never `report/`.** `report/log/` holds the raw `-vv` pytest output,
+> which includes full gateway request/response bodies and request IDs. `report/site/` is
+> generated to contain the HTML page and nothing else, so there's nothing there to leak.
+
+`report/` is gitignored — it's large, machine-generated, and rebuilt by every run. Publish it
+from CI rather than committing it.
 
 `uv run` syncs the dependencies in `pyproject.toml` into `.venv` on first run and re-uses it
 after. If `.venv` is already populated (or your environment blocks re-fetching freshly
@@ -45,6 +81,46 @@ pytest
 Each model becomes its own class — `TestGateway_claude_sonnet_4_6`, etc. — so a failure is
 attributed to a specific model. With no `ASSEMBLYAI_API_KEY` set the suite skips cleanly, so
 it's safe to drop into a CI matrix where the secret may be absent.
+
+## Per-model capabilities (why the harness isn't one-size-fits-all)
+
+The gateway advertises 29 models and they do **not** accept the same parameters. The harness
+reads `supported_parameters` from `GET /v1/models` and only sends/asserts what a model claims
+to support, because sending an unsupported parameter turns the whole suite red for a reason
+that has nothing to do with OpenAI compatibility.
+
+That mattered: the earlier hardcoded `temperature=0` made **`claude-opus-4-7` report 1 pass /
+37 fail** — every failure a 400 `` `temperature` is deprecated for this model ``, none of them
+a real bug. A conformance suite that emits false reds trains people to ignore it.
+
+| Model(s) | Quirk | How the harness handles it |
+|---|---|---|
+| `claude-opus-4-7`, `claude-opus-4-8`, `claude-sonnet-5`, `gpt-5.5`, `gpt-5.6-luna`, `gpt-5.6-terra` | 400 on `temperature` (`model X does not support temperature`) | omit `temperature` when `/models` doesn't list it |
+| `gpt-5.6-luna`, `gpt-5.6-terra` | 400 on function tools unless reasoning is off | `reasoning_effort="none"` |
+| `gemini-3.6-flash` | 400 `can only be used with model_region = 'global'` | `extra_body={"model_region": "global"}` |
+| `qwen3.5-4b-32k-experimental` | 400 `does not support tools` | `has_tool_calling = False` |
+| `gpt-oss-20b`, `gpt-oss-120b` | 400 `does not support stream` | **not handled** — see below |
+
+The `model_region` and `reasoning_effort` quirks aren't discoverable from `/models`, so they
+live in `EXTRA_BODY` / `REASONING_NONE` in `test_gateway_conformance.py`. Each was found by
+probing, and each 400 names its own fix.
+
+**`gpt-oss-20b` / `gpt-oss-120b` cannot pass this suite.** They reject `stream: true`, and
+`ChatModelIntegrationTests` has no flag to disable its streaming tests — so `test_stream`,
+`test_astream`, and `test_usage_metadata_streaming` fail by construction. That's a real
+compatibility gap, not a harness bug: streaming is table stakes in the OpenAI API, and any
+client that streams (most of them) is broken against these two models.
+
+### Preflight
+
+`smoke_models.py` sends the smallest request carrying the harness's assumptions (a
+`temperature=0` call, the same call without it, and a tool call) to every advertised model.
+It's the cheap way to tell "we sent something this model rejects" apart from "the gateway
+mistranslated the response" before spending ~50 tests × 29 models:
+
+```sh
+ASSEMBLYAI_API_KEY=... python smoke_models.py     # table + report/preflight.json
+```
 
 ## What the standard tests catch (mapped to the bugs we found)
 
