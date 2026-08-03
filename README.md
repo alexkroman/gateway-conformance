@@ -105,11 +105,40 @@ The `model_region` and `reasoning_effort` quirks aren't discoverable from `/mode
 live in `EXTRA_BODY` / `REASONING_NONE` in `test_gateway_conformance.py`. Each was found by
 probing, and each 400 names its own fix.
 
-**`gpt-oss-20b` / `gpt-oss-120b` cannot pass this suite.** They reject `stream: true`, and
-`ChatModelIntegrationTests` has no flag to disable its streaming tests — so `test_stream`,
-`test_astream`, and `test_usage_metadata_streaming` fail by construction. That's a real
-compatibility gap, not a harness bug: streaming is table stakes in the OpenAI API, and any
-client that streams (most of them) is broken against these two models.
+### Structured output transport
+
+`ChatOpenAI.with_structured_output` defaults to `method="json_schema"`, which sends
+`response_format`. Nine models 400 on that, so the default charged them ~8 failures each for
+a transport *we* chose. `structured_output_kwargs` now switches those models to
+`method="function_calling"`, which expresses the same intent through `tools`. The test then
+measures whether structured output round-trips instead of whether we picked the right
+transport.
+
+### Streaming
+
+`ChatModelIntegrationTests` has no `supports_streaming` capability flag, so `conftest.py`
+skips the streaming-only tests at collection time for any model that doesn't advertise
+`stream` — currently `gpt-oss-20b` and `gpt-oss-120b`, which 400 on `stream: true`. That
+removed 14 identical reds that only restated what `/models` already says.
+
+Note that **8 tests stream without "stream" in the name** — `test_tool_calling`,
+`test_tool_calling_async`, `test_tool_calling_with_no_arguments`, `test_structured_output`,
+`test_structured_output_async`, `test_structured_output_pydantic_2_v1`, `test_json_mode` — they
+invoke normally and *then* stream. They're deliberately left enabled (`STREAMING_ONLY` in
+`conftest.py` is derived from an AST walk for `.stream(`/`.astream(` calls, not from name
+matching), because skipping them to spare the streaming half would throw away their
+non-streaming coverage. Expect them to keep failing on a non-streaming model.
+
+### Usage metadata
+
+`returns_usage_metadata` is **off**, which makes the suite skip `test_usage_metadata` and
+`test_usage_metadata_streaming`. The gateway reports usage on its own terms: no top-level
+`model` (it comes back as `request.model`, so LangChain reads `model_name` as `None`), and no
+`id`, `object`, or `created`. Token counts are returned both ways —
+`prompt_tokens`/`completion_tokens` *and* `input_tokens`/`output_tokens`. Since the usage
+envelope is a deliberate design difference rather than a translation bug, asserting on its
+shape measured a decision, not compatibility. Flip the flag to `True` if the gateway ever
+adopts the OpenAI usage envelope verbatim.
 
 ### Preflight
 

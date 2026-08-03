@@ -89,12 +89,18 @@ def main() -> int:
 
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
-        for model, code, secs in ex.map(run_model, models):
+        futures = [ex.submit(run_model, m) for m in models]
+        # as_completed, NOT ex.map: map yields in *submission* order, so one slow model
+        # (gpt-5 is a reliable offender — reasoning tokens, and the suite sets no max_tokens)
+        # silently withholds the lines for every model that finished behind it. The run looks
+        # hung when it's fine. Print each model the moment it lands instead.
+        for done, future in enumerate(concurrent.futures.as_completed(futures), start=1):
+            model, code, secs = future.result()
             results.append((model, code))
             # rc 0 = all green; 1 = tests failed (expected); anything else = pytest itself
             # broke (collection error, bad env), which is worth calling out distinctly.
             flag = "PASS" if code == 0 else ("fail" if code == 1 else f"PYTEST-ERR({code})")
-            print(f"  {model:32} {flag:16} {secs:6.1f}s", flush=True)
+            print(f"  [{done:2}/{len(models)}] {model:32} {flag:16} {secs:6.1f}s", flush=True)
 
     broken = [m for m, c in results if c not in (0, 1)]
     if broken:
